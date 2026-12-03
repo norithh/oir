@@ -142,16 +142,25 @@ jobs:
             https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
           chmod +x "$HOME/cloudflared"
 
-          setsid nohup "$HOME/cloudflared" tunnel --no-autoupdate \
-            --url "http://127.0.0.1:$WEB_PORT" \
-            > "$HOME/cloudflared.log" 2>&1 < /dev/null &
+          # Quick tunnels are sometimes refused (429), and cloudflared then exits.
+          for wait in 15 45 90 0; do
+            setsid nohup "$HOME/cloudflared" tunnel --no-autoupdate \
+              --url "http://127.0.0.1:$WEB_PORT" \
+              > "$HOME/cloudflared.log" 2>&1 < /dev/null &
+            pid=$!
 
-          URL=""
-          for _ in $(seq 1 60); do
-            URL="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$HOME/cloudflared.log" \
-                   | grep -v '^https://api\.' | head -n1 || true)"
-            [[ -n "$URL" ]] && break
-            sleep 1
+            URL=""
+            for _ in $(seq 1 60); do
+              URL="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$HOME/cloudflared.log" \
+                     | grep -v '^https://api\.' | head -n1 || true)"
+              [[ -n "$URL" ]] && break
+              kill -0 "$pid" 2>/dev/null || break
+              sleep 1
+            done
+            [[ -n "$URL" || "$wait" == 0 ]] && break
+            kill "$pid" 2>/dev/null || true
+            echo "no tunnel yet, retrying in ${wait}s: $(tail -n 1 "$HOME/cloudflared.log")"
+            sleep "$wait"
           done
           if [[ -z "$URL" ]]; then
             echo "::error title=Tunnel::cloudflared did not report a trycloudflare.com address"
